@@ -4,6 +4,31 @@ Forward new messages from Telegram groups to MAX or from MAX groups and channels
 
 Each member configures their own profiles in a private bot chat. A profile has a direction, a source, a destination, and its own filter. Linked accounts can manage the same profiles in either bot.
 
+## Как устроена доставка
+
+**Java 25 · SQLite · виртуальные потоки · JUnit**
+
+У сообщения два адресата. Первый принял его, второй временно недоступен. Пока сервис ждёт повторной попытки, в тот же чат приходит следующее сообщение. Как сохранить порядок и дать другим чатам продолжить работу?
+
+1. [Webhooks](telegram-max-bridge/src/main/java/bridge/Webhooks.java#L79) сохраняет входящее событие в SQLite до подтверждения приёма. [Store](telegram-max-bridge/src/main/java/bridge/Store.java#L195) отсеивает повторы по идентификатору события и выбирает для каждой очереди только её первое незавершённое задание.
+2. [DeliveryQueue](telegram-max-bridge/src/main/java/bridge/DeliveryQueue.java) передаёт независимые задания виртуальным потокам. Один чат сохраняет порядок доставки, другие используют свободные слоты. При временной ошибке диспетчер откладывает повтор с учётом паузы, которую запросил API.
+3. При повторе сервис пропускает адресатов с сохранённым подтверждением. Если платформа приняла сообщение, но процесс завершился до записи результата в SQLite, возможен дубль.
+
+### Как проверить без учётных записей ботов
+
+Тесты поднимают локальные HTTP-серверы вместо внешних API и используют временную базу. Для запуска из корня репозитория нужны JDK 25 и Maven 3.9+.
+
+```sh
+mvn -f telegram-max-bridge/pom.xml test
+```
+
+| Сценарий | Что проверяет тест |
+| --- | --- |
+| [Сбой у одного адресата](telegram-max-bridge/src/test/java/bridge/BridgeTest.java#L276) | Успешная доставка не повторяется, следующий запрос из того же чата ждёт |
+| [Ответ пришёл до окончания отправки](telegram-max-bridge/src/test/java/bridge/BridgeTest.java#L299) | Ответ дождётся связи с исходным сообщением, соседний чат продолжит работу |
+| [Много активных чатов](telegram-max-bridge/src/test/java/bridge/BridgeTest.java#L327) | Число одновременных доставок остаётся в заданных пределах |
+| [Перезапуск со старой базой](telegram-max-bridge/src/test/java/bridge/BridgeTest.java#L441) | После миграции сервис завершает частично выполненную рассылку |
+
 ## Как настроить профиль
 
 1. Добавьте ботов администраторами в источник и чат назначения. В MAX дайте боту право читать сообщения. Для публикации в канале дайте боту право публиковать.
